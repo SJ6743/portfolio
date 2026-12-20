@@ -191,7 +191,7 @@ textarea{width:100%;min-height:180px;resize:vertical;font-size:14px}
   <div id="im-acctform" class="card" hidden style="margin-top:12px">
     <div class="row2">
       <label>Name<input id="na-name" placeholder="Tax-free (TFSA)"></label>
-      <label>Type<select id="na-kind"><option value="standard">Standard (ZAR)</option><option value="tfsa">Tax-free savings (TFSA)</option><option value="usd">USD account</option></select></label>
+      <label>Type<select id="na-kind"><option value="standard">Standard (ZAR)</option><option value="tfsa">Tax-free savings (TFSA)</option><option value="usd">USD account</option><option value="gbp">GBP account</option><option value="eur">EUR account</option></select></label>
       <label>EasyEquities number (optional)<input id="na-ref" placeholder="EE-1234567 or TFSA-1234567"></label>
       <button id="na-save">Add account</button>
     </div>
@@ -240,7 +240,7 @@ textarea{width:100%;min-height:180px;resize:vertical;font-size:14px}
   <h1>Settings</h1>
   <div id="s-install"></div>
   <h2>Accounts</h2>
-  <p class="mute small">USD accounts use the weekly dollar rate unless you type your own.</p>
+  <p class="mute small">USD, GBP and EUR accounts use the evening exchange rate unless you type your own. Their amounts show in their own currency; totals are in rand.</p>
   <div class="scroll"><table class="stack" id="s-acc"></table></div>
   <h2>Starting positions</h2>
   <p class="mute small">If you can't find old statements, enter what you held on a date. It is treated as a buy at that cost on that date.</p>

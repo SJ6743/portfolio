@@ -1,6 +1,7 @@
-# Extra JSE share codes to fetch prices for, one per line.
-# Your current holdings and the benchmarks are fetched already.
-# When you buy something new, add its code here (e.g. STXNDQ) and enter the same code
-# in the app under Settings > Instruments.
-STXWDM
-STX40
+# Extra share codes to fetch prices for, one per line. Your current holdings,
+# the benchmarks and the shares in market.json are fetched already.
+#   JSE share or ETF:          STXNDQ
+#   US share or ETF (dollars): MSFT US
+#   London ETF (pounds):       VUSA L
+# When you buy something new, add it here AND type the same code in the app
+# under Settings > Instruments.

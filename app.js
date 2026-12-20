@@ -2,7 +2,11 @@
 /* ======================= helpers ======================= */
 const $ = s => document.querySelector(s);
 const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const R = (v, dp = 2) => (v < 0 ? '-' : '') + 'R' + Math.abs(+v || 0).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+let CUR = 'R';
+const SYM = { ZAR: 'R', USD: '$', GBP: '£', EUR: '€', AUD: 'A$' };
+const symOf = acct => SYM[(S.accounts[acct] || {}).ccy] || 'R';
+const setCur = acct => (CUR = symOf(acct), '');
+const R = (v, dp = 2, s = CUR) => (v < 0 ? '-' : '') + s + Math.abs(+v || 0).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
 const R0 = v => R(v, Math.abs(v) >= 100 ? 0 : 2);
 const Rp = v => v == null ? '–' : R(v, v < 10 ? 4 : 2); // unit prices
 const pct = (v, dp = 1) => v == null || !isFinite(v) ? '–' : (v * 100).toFixed(dp) + '%';
@@ -13,7 +17,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const todayStr = () => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
 const hash = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0; return h.toString(36); };
 const slug = s => String(s).replace(/[^A-Za-z0-9]+/g, '_').slice(0, 120);
-const fx = id => { const a = S.accounts[id] || {}; if (a.ccy === 'USD') return +a.fx > 1 ? +a.fx : (S.fx && S.fx.USDZAR) || 1; return +a.fx || 1; };
+const fx = id => { const a = S.accounts[id] || {}; if (a.ccy && a.ccy !== 'ZAR') { const live = S.fx && S.fx[a.ccy + 'ZAR']; return +a.fx > 1 ? +a.fx : live || 1; } return 1; };;
 
 const S = { accounts: {}, months: {}, imports: {}, prices: {}, cpi: {}, cpiMeta: null, px: {}, pxMeta: {}, inst: {}, bench: [], ee: [], fx: null, plans: {}, alerts: {}, notes: {}, settings: {}, db: null, ready: false, A: null };
 let preview = null;
@@ -88,11 +92,13 @@ addEventListener('hashchange', () => show(location.hash.slice(1)));
 const accName = id => (S.accounts[id] && S.accounts[id].name) || id;
 
 function refresh() {
-  S.A = EQ.analyse(txForAnalysis(), S.accounts, S.prices, S.cpi, new Date(), { mkt });
+  const accts = Object.fromEntries(Object.entries(S.accounts).map(([k, a]) => [k, { ...a, fx: fx(k) }]));
+  S.A = EQ.analyse(txForAnalysis(), accts, S.prices, S.cpi, new Date(), { mkt });
   // accounts in USD get rand rates
   S.A.fxOf = fx;
   syncAlerts();
-  for (const f of [renderAcctSelects, renderOverview, renderHoldings, renderChartsSel, renderPlans, renderScorecard, renderFees, renderTax, renderHistory, renderHealth, renderSettings]) { try { f(); } catch (e) { console.error(f.name, e); } }
+  for (const f of [renderAcctSelects, renderOverview, renderHoldings, renderChartsSel, renderPlans, renderScorecard, renderFees, renderTax, renderHistory, renderHealth, renderSettings]) { CUR = 'R'; try { f(); } catch (e) { console.error(f.name, e); } }
+  CUR = 'R';
   if ($('#v-charts').classList.contains('on')) drawPrice();
 }
 
@@ -187,11 +193,12 @@ function renderOverview() {
   } else { $('#ov-infl-text').textContent = 'Inflation figures haven\'t been loaded yet.'; $('#ov-cmp').innerHTML = ''; }
   const ids = Object.keys(A.summary);
   $('#ov-acc').innerHTML = `<thead><tr><th>Account</th><th class="n">Value</th><th class="n">Money in (net)</th><th class="n">Growth</th><th class="n">Return a year</th><th class="n">After inflation</th></tr></thead><tbody>` +
-    ids.map(id => { const s = A.summary[id], usd = (S.accounts[id] || {}).ccy === 'USD'; const f = v => usd ? (v < 0 ? '-$' : '$') + Math.abs(v).toFixed(2) : R0(v);
+    ids.map(id => { const s = A.summary[id], c = symOf(id); const f = v => c === 'R' ? R0(v) : R(v, 2, c);
       return `<tr><td>${esc(accName(id))}${s.incomplete ? ' <span class="tag y">history incomplete</span>' : ''}</td><td class="n">${f(s.value)}</td><td class="n">${f(s.net)}</td><td class="n ${s.gain >= 0 ? 'up' : 'down'}">${sgn(s.gain)}${f(s.gain)}</td><td class="n">${pct(s.irr)}</td><td class="n">${pct(s.realIrr)}</td></tr>`; }).join('') + '</tbody>';
 }
 
 function drawChart() {
+  CUR = 'R';
   const svg = $('#chart'); if (!svg || !S.A || !S.A.rows.length || !$('#v-overview').classList.contains('on')) return;
   const W = svg.clientWidth || 600, H = 300, pl = 8, pr = 130, pt = 16, pb = 28;
   const A = S.A, flows = A.flows.map(f => ({ ts: f.ts, v: -f.v })).sort((a, b) => a.ts < b.ts ? -1 : 1);
@@ -229,7 +236,7 @@ function renderHoldings() {
     rows.map((h, i) => {
       const L = EQ.alertLevel(h.gainPct);
       const srcTxt = h.src === 'market' ? `close ${fmtDate(h.priceAt)}` : h.src === 'manual' ? `entered ${fmtDate(h.priceAt)}` : `<span class="tag">est.</span> last trade ${fmtDate(h.priceAt)}`;
-      return `<tr><td><b>${esc(short(h.inst))}</b><br><span class="mute small">${esc(accName(h.acct))}${tickerOf(h.inst) ? ' · ' + esc(tickerOf(h.inst)) : ''}</span>${h.incomplete ? ' <span class="tag y">history incomplete</span>' : ''}${L >= 10 ? ` <span class="tag g">+${L}%</span>` : ''}</td>
+      return `${setCur(h.acct)}<tr><td><b>${esc(short(h.inst))}</b><br><span class="mute small">${esc(accName(h.acct))}${tickerOf(h.inst) ? ' · ' + esc(tickerOf(h.inst)) : ''}</span>${h.incomplete ? ' <span class="tag y">history incomplete</span>' : ''}${L >= 10 ? ` <span class="tag g">+${L}%</span>` : ''}</td>
       <td class="n">${h.qty.toFixed(4)}</td><td class="n">${R(h.cost)}<br><span class="mute small">${Rp(h.avg)}/unit</span></td>
       <td class="n"><input class="pin" inputmode="decimal" data-k="${esc(h.acct + '|' + h.inst)}" value="${h.src === 'manual' ? h.price : ''}" placeholder="${h.price ? h.price.toFixed(h.price < 10 ? 4 : 2) : ''}" aria-label="Price today for ${esc(h.inst)}"><br><span class="mute small">${srcTxt}</span></td>
       <td class="n"><b>${R(h.value)}</b></td><td class="n ${h.gain >= 0 ? 'up' : 'down'}">${sgn(h.gain)}${R(h.gain)}<br><span class="small">${h.gainPct != null ? sgn(h.gain) + pct(h.gainPct) : ''}</span></td><td class="n">${R(h.income)}</td><td class="n">${totV ? pct(h.value * fx(h.acct) / totV, 0) : ''}</td>
@@ -237,7 +244,7 @@ function renderHoldings() {
     }).join('') + '</tbody>' : '<tbody><tr><td class="mute">No holdings yet.</td></tr></tbody>';
   const closed = A.realised.slice().reverse();
   $('#h-closed').innerHTML = closed.length ? `<thead><tr><th>Date</th><th>Holding</th><th class="n">Units sold</th><th class="n">Proceeds after costs</th><th class="n">Cost</th><th class="n">Gain</th></tr></thead><tbody>` +
-    closed.map(g => `<tr><td>${esc(fmtDate(g.ts))}</td><td>${esc(short(g.inst))}</td><td class="n">${g.qty.toFixed(4)}</td><td class="n">${R(g.proceeds)}</td><td class="n">${g.known ? R(g.base) : '<span class="tag y">unknown</span>'}</td><td class="n ${g.gain >= 0 ? 'up' : 'down'}">${g.known ? sgn(g.gain) + R(g.gain) : '<span class="mute small">bought before your history starts</span>'}</td></tr>`).join('') + '</tbody>'
+    closed.map(g => `${setCur(g.acct)}<tr><td>${esc(fmtDate(g.ts))}</td><td>${esc(short(g.inst))}</td><td class="n">${g.qty.toFixed(4)}</td><td class="n">${R(g.proceeds)}</td><td class="n">${g.known ? R(g.base) : '<span class="tag y">unknown</span>'}</td><td class="n ${g.gain >= 0 ? 'up' : 'down'}">${g.known ? sgn(g.gain) + R(g.gain) : '<span class="mute small">bought before your history starts</span>'}</td></tr>`).join('') + '</tbody>'
     : '<tbody><tr><td class="mute">Nothing sold yet.</td></tr></tbody>';
 }
 $('#h-table').addEventListener('change', async e => {
@@ -261,6 +268,7 @@ function closeOverlay() { $('#ov').classList.remove('on'); $('#ovb').innerHTML =
 $('#ov').addEventListener('click', e => { if (e.target.id === 'ov' || e.target.closest('[data-close]')) closeOverlay(); });
 addEventListener('keydown', e => { if (e.key === 'Escape' && $('#ov').classList.contains('on')) closeOverlay(); });
 function openTrim(h, alertId, level) {
+  setCur(h.acct);
   const tfsa = (S.accounts[h.acct] || {}).kind === 'tfsa';
   const pctDef = S.settings.trimPct != null ? S.settings.trimPct : 80;
   openOverlay(`<h2 style="margin:0 0 4px">Trim ${esc(short(h.inst))}</h2><p class="mute small" style="margin:0">${esc(accName(h.acct))} · ${h.qty.toFixed(4)} units · cost ${R(h.cost)}</p>
@@ -268,12 +276,13 @@ function openTrim(h, alertId, level) {
     <div id="tr-out"></div>
     <div class="row2" style="margin-top:14px">${alertId ? `<button class="y" id="tr-done">I've trimmed / decided</button>` : ''}<button class="ghost" data-close>Close</button></div>`);
   const calc = () => {
+    setCur(h.acct);
     const p = EQ.parseNum($('#tr-p').value) / 100, px = EQ.parseNum($('#tr-px').value);
     const r = EQ.trimCalc({ qty: h.qty, cost: h.cost, price: px, pct: p, costRate: costRate(), tfsa });
     if (r.none) { $('#tr-out').innerHTML = '<p class="mute">No profit to trim at this price.</p>'; return; }
     $('#tr-out').innerHTML = `<div class="kv"><span>Profit now</span><b>${R(r.profit)}</b><span>Amount to sell</span><b>${R(r.sellAmt)}</b><span>Units to sell</span><b style="font-size:20px">${r.units.toFixed(4)}</b><span>Estimated costs (${pct(costRate(), 2)})</span><b>${R(r.costs)}</b><span>Cash you'd receive</span><b>${R(r.cash)}</b><span>Taxable gain realised</span><b>${tfsa ? 'none (TFSA)' : R(r.gain)}</b></div>
       <p class="small" style="margin:4px 0 0"><b>Left after the trim:</b> ${r.after.qty.toFixed(4)} units worth ${R(r.after.value)}, cost ${R(r.after.cost)}, profit ${R(r.after.profit)}.</p>
-      ${!tfsa ? `<p class="mute small">Capital gains realised so far this tax year: ${R(gainsThisYear())} of the ${R0(EQ.cgtExclusion(EQ.taxYear(todayStr())))} annual exclusion.</p>` : ''}
+      ${!tfsa ? `<p class="mute small">Capital gains realised so far this tax year: ${R(gainsThisYear(), 2, 'R')} of the ${R0(EQ.cgtExclusion(EQ.taxYear(todayStr())))} annual exclusion.</p>` : ''}
       ${r.warn ? `<div class="note small">Small trade: costs take ${pct(r.costPct, 2)} of it${r.gross < 50 ? ', and under R50 it may not be worth doing' : ''}.</div>` : ''}`;
   };
   $('#tr-p').addEventListener('input', calc); $('#tr-px').addEventListener('input', calc); calc();
@@ -299,6 +308,7 @@ $('#c-inst').addEventListener('change', () => { chartInst = $('#c-inst').value; 
 function drawPrice() {
   const svg = $('#pchart'); if (!svg || !chartInst || !S.A) { if (svg) svg.innerHTML = ''; return; }
   const [acct, ...rest] = chartInst.split('|'), inst = rest.join('|');
+  setCur(acct);
   const trades = S.A.rows.filter(r => r.acct === acct && (r.c.t === 'buy' || r.c.t === 'sell') && r.c.inst === inst);
   const arr = seriesOf(inst), h = S.A.holdings.find(x => x.acct === acct && x.inst === inst);
   const tk = tickerOf(inst), meta = tk ? S.pxMeta[tk] : null;
@@ -337,7 +347,7 @@ function drawPrice() {
     sc.slice().reverse().map(s => `<tr><td>${esc(fmtDate(s.ts))}${noteFor(acct, buys.find(b => b.ts === s.ts)) ? ' <span class="tag">note</span>' : ''}</td><td class="n">${R(s.amount)}</td><td class="n">${s.qty.toFixed(4)}</td><td class="n">${Rp(s.px)}</td><td class="n">${s.lo != null ? Rp(s.lo) + ' – ' + Rp(s.hi) : '–'}</td><td class="n">${s.pos != null ? `<b class="${s.pos <= 0.33 ? 'up' : s.pos >= 0.67 ? 'down' : ''}">${pct(s.pos, 0)}</b>` : '–'}</td><td class="n">${s.vsAvg != null ? sgn(s.vsAvg) + pct(s.vsAvg) : '–'}</td></tr>`).join('') + '</tbody>' : '<tbody><tr><td class="mute">No buys.</td></tr></tbody>';
 }
 $('#pchart').addEventListener('click', e => {
-  const m = e.target.closest('[data-m]'); if (!m) return; const t = chartMarks[+m.dataset.m].t;
+  const m = e.target.closest('[data-m]'); if (!m) return; const t = chartMarks[+m.dataset.m].t; setCur(t.acct);
   const nt = noteFor(t.acct, t);
   $('#c-tip').innerHTML = `<b>${t.c.t === 'buy' ? 'Bought' : 'Sold'}</b> ${esc(fmtDate(t.ts))}: ${t.c.qty.toFixed(4)} units at ${esc(Rp(Math.abs(t.a) / t.c.qty))} = <b>${esc(R(Math.abs(t.a)))}</b>${nt ? `<br><span class="mute">Note: ${esc(nt)}</span>` : ''}`;
 });
@@ -361,7 +371,7 @@ function renderPlans() {
     const b2 = planBuy2Found(p);
     const tag = { done: '<span class="tag g">Done</span>', reached: '<span class="tag g">Target reached</span>', review: '<span class="tag r">Review needed</span>', waiting: '<span class="tag">Waiting</span>' }[st.status];
     const last = mkt(p.inst);
-    return `<div class="plan"><div class="row2" style="justify-content:space-between;align-items:center"><div><h3>${esc(short(p.inst))} ${tag}</h3><span class="mute small">${esc(accName(p.acct))} · started ${esc(fmtDate(st.start))} · ${R0(+p.funds)} split ${Math.round(st.amt1 / +p.funds * 100)}/${Math.round(st.amt2 / +p.funds * 100)}</span></div><button class="sm ghost" data-del="${esc(p.id)}">Delete plan</button></div>
+    return `${setCur(p.acct)}<div class="plan"><div class="row2" style="justify-content:space-between;align-items:center"><div><h3>${esc(short(p.inst))} ${tag}</h3><span class="mute small">${esc(accName(p.acct))} · started ${esc(fmtDate(st.start))} · ${R0(+p.funds)} split ${Math.round(st.amt1 / +p.funds * 100)}/${Math.round(st.amt2 / +p.funds * 100)}</span></div><button class="sm ghost" data-del="${esc(p.id)}">Delete plan</button></div>
       <div class="kv"><span>Buy 1 ${p.buy1 && p.buy1.src === 'import' ? '(from your import)' : '(planned)'}</span><b>${R(st.amt1)} at ${Rp(st.p1)}${p.buy1 && p.buy1.units ? ' · ' + (+p.buy1.units).toFixed(4) + ' units' : ' · about ' + (st.amt1 / st.p1).toFixed(4) + ' units'}</b>
       <span>Buy 2 target now</span><b style="font-size:20px">${Rp(st.status === 'reached' ? st.reached.target : st.target)}</b>
       <span>Buy 2</span><b>${R(st.amt2)} → about ${st.units2 ? st.units2.toFixed(4) : '–'} units</b>
@@ -375,6 +385,7 @@ function renderPlans() {
   }).join('') : '<p class="mute">No plans yet.</p>';
 }
 function planPreview() {
+  setCur($('#pl-acct').value);
   const f = EQ.parseNum($('#pl-funds').value), sp = +$('#pl-split').value, p1 = EQ.parseNum($('#pl-p1').value), t = EQ.parseNum($('#pl-target').value);
   if (!(f > 0 && p1 > 0 && t > 0)) { $('#pl-preview').textContent = 'Enter funds, today\'s price and your target to see the split.'; return; }
   const u1 = f * sp / p1, u2 = f * (1 - sp) / t;
@@ -421,7 +432,7 @@ function renderScorecard() {
     const inst = k.split('|').slice(1).join('|'), arr = seriesOf(inst);
     const sc = EQ.buyScores(buys, arr).filter(s => s.pos != null); all = all.concat(sc);
     const vs = EQ.avgVsMarket(buys, arr); if (vs) vsList.push({ vs, w: buys.reduce((s, b) => s - b.a, 0) });
-    return { inst, n: buys.length, amt: buys.reduce((s, b) => s - b.a, 0), vs, pos: sc.length ? sc.reduce((s, x) => s + x.pos, 0) / sc.length : null, low: sc.filter(s => s.pos <= 0.33).length, nsc: sc.length };
+    return { inst, acct: k.split('|')[0], n: buys.length, amt: buys.reduce((s, b) => s - b.a, 0), vs, pos: sc.length ? sc.reduce((s, x) => s + x.pos, 0) / sc.length : null, low: sc.filter(s => s.pos <= 0.33).length, nsc: sc.length };
   }).sort((a, b) => b.amt - a.amt);
   const wv = vsList.reduce((s, x) => s + x.w, 0), avgVs = wv ? vsList.reduce((s, x) => s + x.vs.diff * x.w, 0) / wv : null;
   const avgPos = all.length ? all.reduce((s, x) => s + x.pos, 0) / all.length : null;
@@ -431,11 +442,12 @@ function renderScorecard() {
     ['Buys in the cheapest third', all.length ? `${all.filter(s => s.pos <= 0.33).length} of ${all.length}` : '–', 'of buys with price history'],
   ].map(f => `<div class="card fig"><span>${esc(f[0])}</span><b>${esc(f[1])}</b><span>${esc(f[2])}</span></div>`).join('');
   $('#sc-buy').innerHTML = `<thead><tr><th>Holding</th><th class="n">Buys</th><th class="n">Invested</th><th class="n">vs average price</th><th class="n">Month position</th><th class="n">Cheapest third</th></tr></thead><tbody>` +
-    rows.map(r => `<tr><td>${esc(short(r.inst))}</td><td class="n">${r.n}</td><td class="n">${R0(r.amt)}</td><td class="n ${r.vs ? (r.vs.diff <= 0 ? 'up' : 'down') : ''}">${r.vs ? sgn(r.vs.diff) + pct(r.vs.diff) : '–'}</td><td class="n">${pct(r.pos, 0)}</td><td class="n">${r.nsc ? `${r.low} of ${r.nsc}` : '–'}</td></tr>`).join('') + '</tbody>';
+    rows.map(r => `${setCur(r.acct)}<tr><td>${esc(short(r.inst))}</td><td class="n">${r.n}</td><td class="n">${R0(r.amt)}</td><td class="n ${r.vs ? (r.vs.diff <= 0 ? 'up' : 'down') : ''}">${r.vs ? sgn(r.vs.diff) + pct(r.vs.diff) : '–'}</td><td class="n">${pct(r.pos, 0)}</td><td class="n">${r.nsc ? `${r.low} of ${r.nsc}` : '–'}</td></tr>`).join('') + '</tbody>';
   // sales: what the sold units are worth now and later
   const sells = A.rows.filter(r => r.c.t === 'sell');
   $('#sc-sell').innerHTML = sells.length ? `<thead><tr><th>Date</th><th>Holding</th><th class="n">You received</th><th class="n">Worth 3 months later</th><th class="n">Worth today</th><th>Verdict</th></tr></thead><tbody>` +
     sells.slice().reverse().map(s => {
+      setCur(s.acct);
       const arr = seriesOf(s.c.inst), d = s.ts.slice(0, 10), later = EQ.closeOn(arr, EQ.addDays(d, 91)), now = arr.length ? arr[arr.length - 1] : null;
       const got = s.a + (s.costs || []).reduce((a, c) => a + c.a, 0);
       const v3 = later && later[0] > d && EQ.daysBetween(d, todayStr()) >= 91 ? later[1] * s.c.qty : null, vN = now && now[0] > d ? now[1] * s.c.qty : null;
@@ -443,6 +455,7 @@ function renderScorecard() {
       const verdict = ref == null ? '<span class="mute small">needs price history</span>' : ref > got ? `<span class="down">Holding would have been ${R(ref - got)} better</span>` : `<span class="up">Selling saved ${R(got - ref)}</span>`;
       return `<tr><td>${esc(fmtDate(s.ts))}</td><td>${esc(short(s.c.inst))}</td><td class="n">${R(got)}</td><td class="n">${v3 != null ? R(v3) : '–'}</td><td class="n">${vN != null ? R(vN) : '–'}</td><td>${verdict}</td></tr>`;
     }).join('') + '</tbody>' : '<tbody><tr><td class="mute">No sales yet.</td></tr></tbody>';
+  CUR = 'R';
   const log = (S.settings.planLog || []).slice().reverse();
   const done = Object.values(S.plans).filter(p => p.buy2 && p.buy2.done).map(p => ({ inst: p.inst, p1: (p.buy1 || {}).price || p.price1, target: +p.target, finalTarget: EQ.planState(p, seriesOf(p.inst), todayStr()).target, buy2: p.buy2, status: 'done' }));
   const list = done.concat(log);
@@ -481,7 +494,8 @@ function renderFees() {
   $('#f-fc').innerHTML = [10, 20].map(y => { const r = EQ.feeForecast({ value: A.total.value, monthly: mo, years: y, growth: g, ter: terP, otherPct: other }); return `<div class="card fig"><span>In ${y} years</span><b>${R0(r.lost)}</b><span>lost to costs: ${R0(r.net)} instead of ${R0(r.gross)}</span></div>`; }).join('') + `<div class="card fig"><span>Costs a year</span><b>${pct(terP + other, 2)}</b><span>fund fees ${pct(terP, 2)} + your trading and platform fees ${pct(other, 2)}</span></div>`;
   const t2 = trades.map(t => { const c = -(t.costs || []).reduce((a, x) => a + x.a, 0); return { t, c, p: c / Math.abs(t.a || 1) }; }).filter(x => x.c > 0).sort((a, b) => b.p - a.p).slice(0, 10);
   $('#f-trades').innerHTML = t2.length ? `<thead><tr><th>Date</th><th>Trade</th><th class="n">Trade size</th><th class="n">Costs</th><th class="n">Cost %</th></tr></thead><tbody>` +
-    t2.map(x => `<tr><td>${esc(fmtDate(x.t.ts))}</td><td>${x.t.c.t === 'buy' ? 'Bought' : 'Sold'} ${esc(short(x.t.c.inst))}</td><td class="n">${R(Math.abs(x.t.a))}</td><td class="n">${R(x.c)}</td><td class="n"><b>${pct(x.p, 2)}</b></td></tr>`).join('') + '</tbody>' : '';
+    t2.map(x => `${setCur(x.t.acct)}<tr><td>${esc(fmtDate(x.t.ts))}</td><td>${x.t.c.t === 'buy' ? 'Bought' : 'Sold'} ${esc(short(x.t.c.inst))}</td><td class="n">${R(Math.abs(x.t.a))}</td><td class="n">${R(x.c)}</td><td class="n"><b>${pct(x.p, 2)}</b></td></tr>`).join('') + '</tbody>' : '';
+  CUR = 'R';
   const tys = Object.values(A.byTy).filter(t => t.fees).sort((a, b) => b.ty - a.ty), ks = order.filter(k => A.fees[k]);
   $('#f-years').innerHTML = `<thead><tr><th>Tax year</th>${ks.map(k => `<th class="n">${esc(EQ.LABEL[k].replace(/ \(incl\. VAT\)/, ''))}</th>`).join('')}<th class="n">Total</th></tr></thead><tbody>` +
     tys.map(t => `<tr><td style="white-space:nowrap">${t.ty - 1}/${String(t.ty).slice(2)}</td>${ks.map(k => `<td class="n">${R(t.feeBy[k] || 0)}</td>`).join('')}<td class="n"><b>${R(t.fees)}</b></td></tr>`).join('') + '</tbody>';
@@ -526,13 +540,14 @@ function renderTax() {
 }
 $('#t-years').addEventListener('click', async e => {
   const b = e.target.closest('[data-pack]'); if (!b) return;
+  CUR = 'R';
   const ty = +b.dataset.pack, t = S.A.byTy[ty], dl = await claude.use('downloads');
   const gains = S.A.realised.filter(g => g.ty === ty && (S.accounts[g.acct] || {}).kind !== 'tfsa');
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Tax pack ${ty - 1}-${ty}</title><style>body{font:14px/1.5 system-ui,sans-serif;max-width:820px;margin:32px auto;padding:0 20px;color:#111}h1{font-size:24px}table{border-collapse:collapse;width:100%;margin:12px 0 24px}td,th{border-bottom:1px solid #ddd;padding:6px 8px;text-align:left}td.n,th.n{text-align:right}</style></head><body>
 <h1>Investment tax pack: ${esc(EQ.tyLabel(ty))}</h1><p>Prepared ${esc(fmtDate(todayStr()))} from EasyEquities transactions in Portfolio companion. Estimates to check against your IT3(b) and IT3(c); not tax advice.</p>
 <table><tr><th>Item</th><th class="n">Amount</th><th>Note</th></tr>${taxRows(t).map(r => `<tr><td>${esc(r[0])}</td><td class="n">${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('')}</table>
-<h2>Disposals (standard accounts)</h2><table><tr><th>Date</th><th>Holding</th><th class="n">Units</th><th class="n">Proceeds</th><th class="n">Base cost</th><th class="n">Gain</th></tr>${gains.map(g => `<tr><td>${esc(g.ts.slice(0, 10))}</td><td>${esc(g.inst)}</td><td class="n">${g.qty.toFixed(4)}</td><td class="n">${R(g.proceeds)}</td><td class="n">${g.known ? R(g.base) : 'unknown'}</td><td class="n">${g.known ? R(g.gain) : 'unknown'}</td></tr>`).join('') || '<tr><td colspan="6">None</td></tr>'}</table>
-<h2>Fees</h2><table>${Object.entries(t.feeBy).map(([k, v]) => `<tr><td>${esc(EQ.LABEL[k])}</td><td class="n">${R(v)}</td></tr>`).join('')}<tr><th>Total</th><th class="n">${R(t.fees)}</th></tr></table></body></html>`;
+<h2>Disposals (standard accounts)</h2><table><tr><th>Date</th><th>Holding</th><th class="n">Units</th><th class="n">Proceeds</th><th class="n">Base cost</th><th class="n">Gain</th></tr>${gains.map(g => `${setCur(g.acct)}<tr><td>${esc(g.ts.slice(0, 10))}</td><td>${esc(g.inst)}</td><td class="n">${g.qty.toFixed(4)}</td><td class="n">${R(g.proceeds)}</td><td class="n">${g.known ? R(g.base) : 'unknown'}</td><td class="n">${g.known ? R(g.gain) : 'unknown'}</td></tr>`).join('') || '<tr><td colspan="6">None</td></tr>'}</table>
+<h2>Fees</h2><table>${Object.entries(t.feeBy).map(([k, v]) => `<tr><td>${esc(EQ.LABEL[k])}</td><td class="n">${R(v, 2, 'R')}</td></tr>`).join('')}<tr><th>Total</th><th class="n">${R(t.fees, 2, 'R')}</th></tr></table></body></html>`;
   if (!dl) { b.textContent = 'Downloads unavailable here'; return; }
   try { await dl.save({ filename: `Tax pack ${ty - 1}-${ty}.html`, data: new Blob([html], { type: 'text/html' }) }); } catch (err) { b.textContent = 'Download cancelled'; }
 });
@@ -544,8 +559,9 @@ function renderHistory() {
   const rows = A.rows.filter(r => r.src !== 'open').slice().reverse().filter(r => (!acct || r.acct === acct) && (!type || r.c.t === type) && (!q || (r.d + ' ' + r.ts + ' ' + noteFor(r.acct, r)).toLowerCase().includes(q)));
   $('#hi-count').textContent = `${rows.length} transaction${rows.length === 1 ? '' : 's'}`;
   $('#hi-table').innerHTML = `<thead><tr><th>Date</th><th>Description</th><th>Type</th><th>Account</th><th class="n">Amount</th><th></th></tr></thead><tbody>` +
-    rows.slice(0, hiLimit).map(r => { const nt = noteFor(r.acct, r), trade = r.c.t === 'buy' || r.c.t === 'sell';
+    rows.slice(0, hiLimit).map(r => { setCur(r.acct); const nt = noteFor(r.acct, r), trade = r.c.t === 'buy' || r.c.t === 'sell';
       return `<tr><td style="white-space:nowrap">${esc(r.ts.replace('T', ' ').slice(0, 16))}</td><td>${esc(r.d)}${nt ? `<br><span class="mute small">Note: ${esc(nt)}</span>` : ''}</td><td>${typeTag(r.c)}</td><td>${esc(accName(r.acct))}</td><td class="n ${r.a >= 0 ? 'up' : ''}">${R(r.a)}</td><td>${trade ? `<button class="sm ghost" data-note="${esc(noteId(r.acct, r))}">${nt ? 'Edit note' : 'Add note'}</button>` : ''}</td></tr>`; }).join('') + '</tbody>';
+  CUR = 'R';
   $('#hi-more').hidden = rows.length <= hiLimit;
   const imps = Object.values(S.imports).sort((a, b) => b.at < a.at ? -1 : 1);
   $('#hi-imports').innerHTML = imps.length ? `<thead><tr><th>Imported</th><th>Account</th><th>Source</th><th class="n">Added</th><th></th></tr></thead><tbody>` +
@@ -596,6 +612,11 @@ function healthIssues() {
   const unr = A.rows.filter(r => r.c.t === 'other');
   if (unr.length) out.push({ level: 'fix', title: `${unr.length} unrecognised transaction${unr.length > 1 ? 's' : ''}`, text: unr.slice(0, 5).map(r => r.d).join(' · ') + '. Left out of fees, income and tax.', link: '#history' });
   for (const h of A.holdings) { if (!tickerOf(h.inst)) out.push({ level: 'check', title: `${short(h.inst)}: no share code`, text: 'Add its share code in Settings to get prices and charts.', link: '#settings' }); else if (!seriesOf(h.inst).length) out.push({ level: 'check', title: `${short(h.inst)}: no price history yet`, text: window.PC_LOCAL ? `Add ${tickerOf(h.inst)} on its own line to tickers.txt in your GitHub repository; prices arrive with the next evening update.` : 'It will fill in with the next weekly price update.' }); else { const l = seriesOf(h.inst).slice(-1)[0][0]; if (EQ.daysBetween(l, todayStr()) > 10) out.push({ level: 'check', title: `${short(h.inst)}: latest price is from ${fmtDate(l)}`, text: 'Prices are more than 10 days old. Type today\'s price on Holdings, or check the Update prices run in your repository\'s Actions tab.' }); } }
+  for (const h of A.holdings) { // does the price feed agree with what you actually paid?
+    const a = seriesOf(h.inst); if (!a.length || !h.lastTs) continue;
+    const c = EQ.closeOn(a, h.lastTs.slice(0, 10)); if (!c || EQ.daysBetween(c[0], h.lastTs.slice(0, 10)) > 5) continue;
+    const r = h.lastPx / c[1]; if (r > 1.15 || r < 0.87) out.push({ level: 'fix', title: `${short(h.inst)}: price feed doesn't match your trades`, text: `You traded at ${R(h.lastPx, 2, symOf(h.acct))} on ${fmtDate(h.lastTs)}, but the feed shows ${R(c[1], 2, symOf(h.acct))}. The share code or its currency may be wrong; check Settings > Instruments.` });
+  }
   for (const i of Object.values(S.imports)) if (i.check && !i.check.ok) out.push({ level: 'fix', title: `Import "${i.label}" didn't add up`, text: `Off by ${R(i.check.diff)} against its closing balance. Some lines may not have been read.`, link: '#history' });
   return out;
 }
@@ -619,9 +640,10 @@ function renderAcctSelects() {
 let autoForm = false;
 $('#im-newacct').addEventListener('click', () => { $('#im-acctform').hidden = !$('#im-acctform').hidden; $('#na-name').focus(); });
 $('#na-save').addEventListener('click', async () => {
-  const kind = $('#na-kind').value, name = $('#na-name').value.trim() || ({ standard: 'ZAR account', tfsa: 'Tax-free (TFSA)', usd: 'USD account' })[kind];
+  const kind = $('#na-kind').value, name = $('#na-name').value.trim() || ({ standard: 'ZAR account', tfsa: 'Tax-free (TFSA)', usd: 'USD account', gbp: 'GBP account', eur: 'EUR account' })[kind];
   const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) + '-' + uid().slice(-4);
-  S.accounts[id] = { id, name, kind: kind === 'usd' ? 'standard' : kind, ccy: kind === 'usd' ? 'USD' : 'ZAR', fx: 1, ref: $('#na-ref').value.trim(), bal: [] };
+  const ccy = ({ usd: 'USD', gbp: 'GBP', eur: 'EUR' })[kind] || 'ZAR';
+  S.accounts[id] = { id, name, kind: kind === 'tfsa' ? 'tfsa' : 'standard', ccy, fx: 1, ref: $('#na-ref').value.trim(), bal: [] };
   await put('accounts/' + id, S.accounts[id]);
   $('#na-name').value = ''; $('#na-ref').value = ''; $('#im-acctform').hidden = true;
   refresh(); $('#im-acct').value = id; if (preview) buildPreview();
@@ -630,7 +652,7 @@ $('#im-acct').addEventListener('change', () => { if (preview) buildPreview(); })
 function renderSettings() {
   const ids = Object.keys(S.accounts);
   $('#s-acc').innerHTML = ids.length ? `<thead><tr><th>Name</th><th>Type</th><th>Currency</th><th class="n">Own rate to rand</th><th>EasyEquities number</th></tr></thead><tbody>` +
-    ids.map(id => { const a = S.accounts[id]; return `<tr data-id="${esc(id)}"><td><input data-f="name" value="${esc(a.name)}"></td><td><select data-f="kind"><option value="standard" ${a.kind === 'standard' ? 'selected' : ''}>Standard</option><option value="tfsa" ${a.kind === 'tfsa' ? 'selected' : ''}>Tax-free (TFSA)</option></select></td><td><select data-f="ccy">${['ZAR', 'USD'].map(c => `<option ${a.ccy === c ? 'selected' : ''}>${c}</option>`).join('')}</select></td><td class="n"><input data-f="fx" inputmode="decimal" value="${a.ccy === 'USD' && !(+a.fx > 1) ? '' : esc(a.fx || 1)}" placeholder="${S.fx ? S.fx.USDZAR : ''}" style="width:6em;text-align:end"></td><td><input data-f="ref" value="${esc(a.ref || '')}" placeholder="EE-…"></td></tr>`; }).join('') + '</tbody>' : '<tbody><tr><td class="mute">No accounts yet. Add one on the Import page.</td></tr></tbody>';
+    ids.map(id => { const a = S.accounts[id]; return `<tr data-id="${esc(id)}"><td><input data-f="name" value="${esc(a.name)}"></td><td><select data-f="kind"><option value="standard" ${a.kind === 'standard' ? 'selected' : ''}>Standard</option><option value="tfsa" ${a.kind === 'tfsa' ? 'selected' : ''}>Tax-free (TFSA)</option></select></td><td><select data-f="ccy">${['ZAR', 'USD', 'GBP', 'EUR'].map(c => `<option ${a.ccy === c ? 'selected' : ''}>${c}</option>`).join('')}</select></td><td class="n"><input data-f="fx" inputmode="decimal" value="${a.ccy && a.ccy !== 'ZAR' && !(+a.fx > 1) ? '' : esc(a.fx || 1)}" placeholder="${(S.fx && S.fx[(a.ccy || 'ZAR') + 'ZAR']) || ''}" style="width:6em;text-align:end"></td><td><input data-f="ref" value="${esc(a.ref || '')}" placeholder="EE-…"></td></tr>`; }).join('') + '</tbody>' : '<tbody><tr><td class="mute">No accounts yet. Add one on the Import page.</td></tr></tbody>';
   const opens = ids.flatMap(id => (S.accounts[id].open || []).map((o, i) => ({ id, i, o })));
   $('#s-open').innerHTML = opens.length ? `<thead><tr><th>Account</th><th>Holding</th><th>Date</th><th class="n">Units</th><th class="n">Cost</th><th></th></tr></thead><tbody>` + opens.map(x => `<tr><td>${esc(accName(x.id))}</td><td>${esc(short(x.o.inst))}</td><td>${esc(fmtDate(x.o.ts))}</td><td class="n">${(+x.o.qty).toFixed(4)}</td><td class="n">${R(x.o.cost)}</td><td class="n"><button class="sm ghost" data-op="${esc(x.id)}|${x.i}">Remove</button></td></tr>`).join('') + '</tbody>' : '';
   const names = [...new Set(S.A.rows.filter(r => r.c.inst && (r.c.t === 'buy' || r.c.t === 'sell')).map(r => r.c.inst).concat(Object.keys(S.inst)))].sort();
@@ -639,7 +661,7 @@ function renderSettings() {
   if (document.activeElement !== $('#s-idled')) $('#s-idled').value = S.settings.idleDays || 14;
   const k = Object.keys(S.cpi).sort();
   const latestPx = Object.values(S.pxMeta).map(m => m.updated).filter(Boolean).sort().pop();
-  $('#s-cpi').textContent = `${k.length ? `Stats SA CPI to ${k[k.length - 1]}.` : 'No inflation data yet.'} ${Object.keys(S.px).length} price series loaded${latestPx ? `, last updated ${fmtDate(latestPx)}` : ''}${S.fx ? `; dollar rate R${S.fx.USDZAR} (${fmtDate(S.fx.at)})` : ''}. ${window.PC_LOCAL ? 'Prices and the dollar rate update every weekday evening from your GitHub repository.' : 'Prices, inflation and the dollar rate are updated weekly.'}`;
+  $('#s-cpi').textContent = `${k.length ? `Stats SA CPI to ${k[k.length - 1]}.` : 'No inflation data yet.'} ${Object.keys(S.px).length} price series loaded${latestPx ? `, last updated ${fmtDate(latestPx)}` : ''}${S.fx ? `; exchange rates ${['USD', 'GBP', 'EUR'].filter(c => S.fx[c + 'ZAR']).map(c => `${c} R${S.fx[c + 'ZAR']}`).join(', ')} (${fmtDate(S.fx.at)})` : ''}. ${window.PC_LOCAL ? 'Prices and the dollar rate update every weekday evening from your GitHub repository.' : 'Prices, inflation and the dollar rate are updated weekly.'}`;
   $('#s-cpiadd').hidden = !window.PC_LOCAL;
 }
 $('#s-acc').addEventListener('change', async e => {
@@ -756,7 +778,8 @@ dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('over
 $('#readpaste').addEventListener('click', () => { const text = $('#paste').value; if (!text.trim()) return; startPreview([{ name: 'Pasted text', kind: 'paste', ...EQ.rowsFromText(text) }], 'Pasted text'); });
 function startPreview(parts, label) {
   const refs = new Set(parts.flatMap(p => p.rows.map(r => (r.d.match(/^EE-\d+/) || [])[0]).filter(Boolean)));
-  const match = Object.values(S.accounts).find(a => a.ref && refs.has(a.ref.toUpperCase()));
+  const dig = x => String(x || '').replace(/\D/g, ''), refD = new Set([...refs].map(dig));
+  const match = Object.values(S.accounts).find(a => a.ref && refD.has(dig(a.ref)));
   if (match) $('#im-acct').value = match.id;
   preview = { parts, label, refs: [...refs] };
   buildPreview(); $('#pv').hidden = false; $('#pv').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -764,6 +787,7 @@ function startPreview(parts, label) {
 function buildPreview() {
   const p = preview; if (!p) return;
   p.acct = $('#im-acct').value;
+  setCur(p.acct);
   const existing = allTx().filter(t => t.acct === p.acct);
   let rows = [], bal = [], checks = [], bad = [], errors = [];
   for (const part of p.parts) {
@@ -789,7 +813,7 @@ function buildPreview() {
   renderPreviewTable();
 }
 function renderPreviewTable() {
-  const p = preview, hide = $('#pv-hide').checked;
+  const p = preview, hide = $('#pv-hide').checked; setCur(p.acct);
   const rows = p.rows.map((r, i) => ({ r, i })).filter(x => !(hide && x.r.status === 'dup'));
   $('#pv-table').innerHTML = `<thead><tr><th>Save</th><th>Date</th><th>Description</th><th>Type</th><th class="n">Amount</th><th>Status</th></tr></thead><tbody>` +
     rows.map(({ r, i }) => `<tr class="${r.status}"><td><input type="checkbox" data-i="${i}" ${r.use ? 'checked' : ''} ${r.status === 'dup' ? 'disabled' : ''} style="min-height:0;width:20px;height:20px" aria-label="Save this transaction"></td><td style="white-space:nowrap">${esc(r.ts.replace('T', ' ').slice(0, 16))}</td><td>${esc(r.d)}</td><td>${typeTag(r.c)}</td><td class="n">${R(r.a)}</td><td class="small">${r.status === 'dup' ? 'Already saved' : r.status === 'maybe' ? `Looks like: ${esc(r.near)}` : 'New'}</td></tr>`).join('') + '</tbody>';

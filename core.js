@@ -280,6 +280,14 @@
     const s = d.trim();
     if ((m = s.match(/^Bought\s+(.+?)\s+([\d.,]+)\s+@\s+([\d.,]+)$/i))) return { t: 'buy', inst: cleanInst(m[1]), qty: parseNum(m[2]), q: parseNum(m[3]) };
     if ((m = s.match(/^Sold\s+(.+?)\s+([\d.,]+)\s+@\s+([\d.,]+)$/i))) return { t: 'sell', inst: cleanInst(m[1]), qty: parseNum(m[2]), q: parseNum(m[3]) };
+    if ((m = s.match(/^(.+?)\s*-\s*Redemption\s*@\s*([\d.,]+)/i))) return { t: 'sell', inst: cleanInst(m[1]), qty: a / (parseNum(m[2]) / 100), q: parseNum(m[2]) };
+    if (/^Corporate Action/i.test(s)) return { t: 'info' };
+    if ((m = s.match(/^Forex Transfer\s*@\s*([\d.,]+)/i))) return { t: a >= 0 ? 'in' : 'out', sub: 'forex', rate: parseNum(m[1]) };
+    if (/^Clearing Services/i.test(s)) return { t: 'fee', sub: 'settlement' };
+    if (/^Stamp Duty/i.test(s)) return { t: 'fee', sub: 'stamp' };
+    if (/^(SEC Fees?|FINRA)/i.test(s)) return { t: 'fee', sub: 'reg' };
+    if (/^(VAT on )?Thrive Fee/i.test(s)) return { t: 'fee', sub: 'thrive' };
+    if ((m = s.match(/^(?:Dividend\s+)?(.+?)-\s*Other Income/i))) return { t: 'inc', sub: 'oth', inst: cleanInst(m[1]) };
     if ((m = s.match(/^Broker(?:age)? Commission\s+(.+?)\s+@/i))) return { t: 'fee', sub: 'brokerage', inst: cleanInst(m[1]) };
     if (/^Settlement and administration/i.test(s)) return { t: 'fee', sub: 'settlement' };
     if (/^Investor protection levy/i.test(s)) return { t: 'fee', sub: 'ipl' };
@@ -316,7 +324,8 @@
     dwt: 'Dividend withholding tax', fwht: 'Foreign withholding tax',
     buy: 'Buy', sell: 'Sell', fee: 'Fee', tax: 'Tax', inc: 'Income', in: 'Money in', out: 'Money out', hold: 'Cash reserved/released', other: 'Unrecognised'
   };
-  const TRADE_FEES = new Set(['brokerage', 'settlement', 'ipl', 'stt', 'vat', 'discount']);
+  const TRADE_FEES = new Set(['brokerage', 'settlement', 'ipl', 'stt', 'vat', 'discount', 'stamp', 'reg']);
+  Object.assign(LABEL, { stamp: 'Stamp duty (UK)', reg: 'US regulatory fees (SEC, FINRA)', thrive: 'Thrive subscription (incl. VAT)', oth: 'Other fund income', info: 'Corporate action', forex: 'Forex transfer' });
 
   /* ---------- SA tax years (1 March – end February) ---------- */
   function taxYear(ts) { const y = +ts.slice(0, 4), m = +ts.slice(5, 7); return m >= 3 ? y + 1 : y; } // year in which it ends
@@ -450,9 +459,9 @@
 
     // flows (investor perspective), per account and in total (ZAR via fx)
     const flowsBy = {}; const contrib = {};
-    const addFlow = (id, ts, v) => { (flowsBy[id] = flowsBy[id] || []).push({ ts, v }); };
+    const addFlow = (id, ts, v, zar) => { (flowsBy[id] = flowsBy[id] || []).push({ ts, v, zar }); };
     for (const id of Object.keys(cash)) if (opening[id] && firstTs[id]) addFlow(id, firstTs[id], -opening[id]);
-    for (const r of rows) if (r.c.t === 'in' || r.c.t === 'out') { addFlow(r.acct, r.ts, -r.a); }
+    for (const r of rows) if (r.c.t === 'in' || r.c.t === 'out') { addFlow(r.acct, r.ts, -r.a, r.c.sub === 'forex' && r.c.rate ? -r.a * r.c.rate : null); }
 
     const summary = {};
     const accIds = Object.keys(cash);
@@ -473,7 +482,7 @@
     }
     // total in rand
     const allFlows = []; let totVal = 0;
-    for (const id of accIds) { totVal += summary[id].value * fx(id); for (const f of flowsBy[id] || []) allFlows.push({ ts: f.ts, v: f.v * fx(id) }); }
+    for (const id of accIds) { totVal += summary[id].value * fx(id); for (const f of flowsBy[id] || []) allFlows.push({ ts: f.ts, v: f.zar != null ? f.zar : f.v * fx(id) }); }
     const tIn = -allFlows.filter(f => f.v < 0).reduce((s, f) => s + f.v, 0), tOut = allFlows.filter(f => f.v > 0).reduce((s, f) => s + f.v, 0);
     const tFl = allFlows.map(f => ({ t: secs(f.ts), v: f.v })).concat([{ t: secs(todayTs + 'T12:00:00'), v: totVal }]);
     const start = allFlows.length ? allFlows.map(f => f.ts).sort()[0] : null;
@@ -499,13 +508,14 @@
     for (const r of rows) {
       const c = r.c, ty = TY(taxYear(r.ts)), mo = MO(month(r.ts)), f = fx(r.acct);
       const acc = accounts[r.acct] || {};
-      const tfsa = acc.kind === 'tfsa';
+      const tfsa = acc.kind === 'tfsa', foreign = acc.ccy && acc.ccy !== 'ZAR';
+      const sub = foreign && c.t === 'tax' && c.sub === 'dwt' ? 'fwht' : foreign && c.t === 'inc' && c.sub === 'div' ? 'fdiv' : c.sub;
       if (c.t === 'fee') { const v = -r.a * f; fees[c.sub] = (fees[c.sub] || 0) + v; ty.fees += v; ty.feeBy[c.sub] = (ty.feeBy[c.sub] || 0) + v; mo.fees += v; }
       else if (c.t === 'inc') {
-        const v = r.a * f; income[c.sub] = (income[c.sub] || 0) + v; ty.income += v; ty.incBy[c.sub] = (ty.incBy[c.sub] || 0) + v; mo.income += v;
-        if (!tfsa) { if (c.sub === 'int' || c.sub === 'cashint') ty.interestTaxable += v; if (c.sub === 'fdiv') ty.foreignDiv += v; if (c.sub === 'reit') ty.reit += v; if (c.sub === 'div') ty.localDiv += v; }
+        const v = r.a * f; income[sub] = (income[sub] || 0) + v; ty.income += v; ty.incBy[sub] = (ty.incBy[sub] || 0) + v; mo.income += v;
+        if (!tfsa) { if (sub === 'int' || sub === 'cashint') ty.interestTaxable += v; if (sub === 'fdiv') ty.foreignDiv += v; if (sub === 'reit') ty.reit += v; if (sub === 'div') ty.localDiv += v; }
       }
-      else if (c.t === 'tax') { const v = -r.a * f; taxes[c.sub] = (taxes[c.sub] || 0) + v; ty.taxes += v; ty.taxBy[c.sub] = (ty.taxBy[c.sub] || 0) + v; mo.taxes += v; }
+      else if (c.t === 'tax') { const v = -r.a * f; taxes[sub] = (taxes[sub] || 0) + v; ty.taxes += v; ty.taxBy[sub] = (ty.taxBy[sub] || 0) + v; mo.taxes += v; }
       else if (c.t === 'buy') { bought += -r.a * f; ty.bought += -r.a * f; mo.bought += -r.a * f; }
       else if (c.t === 'sell') { sold += r.a * f; mo.sold += r.a * f; }
       else if (c.t === 'in') { mo.in += r.a * f; if (tfsa) ty.tfsaIn += r.a * f; }
